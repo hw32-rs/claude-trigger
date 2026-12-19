@@ -1,6 +1,6 @@
 # github-webhook-relay
 
-GitHub の webhook を受け取り、その内容を Claude Code のスケジュール済みタスク（旧称ルーティン）の **API トリガー** に送る常駐プログラムです。Python 3.10 以上で動き、実行時に必要な外部パッケージは [requests](https://requests.readthedocs.io/) だけです（API の呼び出しに使用）。webhook の受信は標準ライブラリの `http.server` で行います。
+GitHub の webhook を受け取り、その内容を Claude Code のスケジュール済みタスク（旧称ルーティン）の **API トリガー** に送る常駐プログラムです。Python 3.10 以上で動き、実行時に必要な外部パッケージは [requests](https://requests.readthedocs.io/)（API の呼び出し）と [python-dotenv](https://pypi.org/project/python-dotenv/)（`.env` の読み込み）です。webhook の受信は標準ライブラリの `http.server` で行います。
 
 ```
 GitHub ──webhook──▶ github-webhook-relay ──POST /fire {"text": ...}──▶ Claude Code スケジュール済みタスク
@@ -49,7 +49,7 @@ push なら変更内容を確認して問題があれば報告してください
 
 ### 3. 環境変数を用意する
 
-`.env.example` をコピーして値を入れます。
+`.env.example` を `.env` という名前でコピーして値を入れます。
 
 | 変数 | 必須 | 既定値 | 内容 |
 |---|---|---|---|
@@ -69,6 +69,7 @@ push なら変更内容を確認して問題があれば報告してください
 | `REQUEST_TIMEOUT_SECONDS` | | `30` | API 呼び出しのタイムアウト |
 | `RETENTION_DAYS` | | `7` | 送信済み・失敗の記録を残す日数 |
 | `LOG_LEVEL` | | `INFO` | ログの詳しさ |
+| `ENV_FILE` | | `.env` | 読み込む .env ファイルのパス（`--env-file` でも指定可） |
 
 `GITHUB_WEBHOOK_SECRET` と `ROUTINE_TOKEN` は、`GITHUB_WEBHOOK_SECRET_FILE` / `ROUTINE_TOKEN_FILE` にファイルパスを書いて読み込むこともできます（Docker secrets などで使えます）。
 
@@ -84,10 +85,15 @@ python3 -c "import secrets; print(secrets.token_hex(32))"
 
 ```bash
 python3 -m pip install -r requirements.txt
-set -a; . ./.env; set +a
 python3 -m github_webhook_relay --check-config   # 設定の確認だけ
 python3 -m github_webhook_relay
 ```
+
+起動したフォルダにある `.env` を自動で読み込みます（Windows の PowerShell やコマンドプロンプトでも同じです）。起動時のログに `.env を読み込みました: <パス>` と出ます。
+
+- 別の場所のファイルを使うときは `--env-file <パス>` を付けるか、環境変数 `ENV_FILE` にパスを入れます。
+- 同じ名前の環境変数がすでに設定されていれば、`.env` より環境変数の値が優先されます。
+- `.env` を使わず、環境変数だけで設定してもかまいません。
 
 ### Docker
 
@@ -96,6 +102,8 @@ docker build -t github-webhook-relay .
 docker run -d --name github-webhook-relay --restart unless-stopped \
   --env-file .env -p 8080:8080 -v relay-data:/data github-webhook-relay
 ```
+
+Docker の `--env-file` は値のクォートを外さないので、このときの `.env` では値を `"` や `'` で囲まないでください。
 
 ### systemd
 
@@ -133,6 +141,7 @@ python3 -m pytest
 手元から署名付きのテスト webhook を送る例です（実際にタスクが 1 回起動します）。
 
 ```bash
+GITHUB_WEBHOOK_SECRET='.env に書いたのと同じ値'
 BODY='{"ref":"refs/heads/main","repository":{"full_name":"you/repo"},"sender":{"login":"you"},"commits":[]}'
 SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$GITHUB_WEBHOOK_SECRET" | awk '{print $NF}')"
 curl -i http://localhost:8080/webhook \

@@ -10,6 +10,7 @@ import threading
 
 from . import __version__
 from .config import ConfigError, load_config
+from .envfile import EnvFileError, build_environment
 from .routine_client import RoutineClient
 from .server import RelayHTTPServer
 from .store import DeliveryStore
@@ -25,12 +26,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--check-config", action="store_true",
                         help="設定を読み込んで内容を表示し、起動せずに終了します")
+    parser.add_argument("--env-file", metavar="PATH",
+                        help="読み込む .env ファイル（既定: 環境変数 ENV_FILE、なければカレントディレクトリの .env）")
     parser.add_argument("--version", action="version", version=__version__)
     args = parser.parse_args(argv)
 
     try:
-        config = load_config()
-    except ConfigError as exc:
+        env, env_path = build_environment(env_file=args.env_file)
+        config = load_config(env)
+    except (ConfigError, EnvFileError) as exc:
         print(f"設定エラー: {exc}", file=sys.stderr)
         return 2
 
@@ -38,6 +42,11 @@ def main(argv: list[str] | None = None) -> int:
         level=getattr(logging, config.log_level, logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+    if env_path:
+        log.info(".env を読み込みました: %s", env_path)
+    else:
+        log.info(".env は見つからなかったため、環境変数だけを使います")
 
     if args.check_config:
         print(repr(config))

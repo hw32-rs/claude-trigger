@@ -3,7 +3,7 @@ name = "github-webhook-relay"
 version = "0.1.0"
 description = "GitHub webhook を Claude Code のスケジュール済みタスク（API トリガー）へ中継する常駐プログラム"
 requires-python = ">=3.10"
-dependencies = ["requests>=2.31"]
+dependencies = ["requests>=2.31", "python-dotenv>=1.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
