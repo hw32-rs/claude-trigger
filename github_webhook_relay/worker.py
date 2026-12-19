@@ -1,0 +1,120 @@
+"""送信待ちキューから 1 件ずつ取り出して /fire に送るバックグラウンドワーカー。
+
+GitHub は webhook への応答を 10 秒以内に求めるため、受信側はキューに積んですぐ返し、
+API への送信（再試行を含む）はこのワーカーが受け持つ。
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from typing import Callable, Protocol
+
+from .routine_client import FATAL, OK, FireResult
+from .store import Delivery, DeliveryStore
+
+log = logging.getLogger(__name__)
+
+IDLE_WAIT = 30.0
+PRUNE_INTERVAL = 3600.0
+
+
+class Firer(Protocol):
+    def fire(self, text: str) -> FireResult: ...
+
+
+class RelayWorker:
+    def __init__(
+        self,
+        store: DeliveryStore,
+        client: Firer,
+        *,
+        max_attempts: int = 8,
+        backoff_base: float = 5.0,
+        backoff_max: float = 900.0,
+        retention_seconds: float = 7 * 86400,
+        clock: Callable[[], float] = time.time,
+    ):
+        self._store = store
+        self._client = client
+        self._max_attempts = max_attempts
+        self._backoff_base = backoff_base
+        self._backoff_max = backoff_max
+        self._retention = retention_seconds
+        self._clock = clock
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._last_prune = 0.0
+
+    # --- 制御 ---
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="relay-worker", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout: float | None = 10.0) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+    def notify(self) -> None:
+        """新しい配信が積まれたことを知らせる。"""
+        self._wake.set()
+
+    # --- 本体 ---
+    def backoff(self, attempts: int) -> float:
+        return min(self._backoff_max, self._backoff_base * (2 ** max(0, attempts - 1)))
+
+    def process_once(self) -> Delivery | None:
+        """期限が来た配信を 1 件送る。送るものが無ければ None を返す。"""
+        now = self._clock()
+        delivery = self._store.next_due(now)
+        if delivery is None:
+            return None
+        attempts = delivery.attempts + 1
+        result = self._client.fire(delivery.text)
+
+        if result.outcome == OK:
+            self._store.mark_sent(delivery.delivery_id, attempts, result.session_id,
+                                  result.session_url, now=self._clock())
+            log.info("送信しました delivery=%s event=%s session=%s",
+                     delivery.delivery_id, delivery.event, result.session_url or result.session_id)
+        elif result.outcome == FATAL or attempts >= self._max_attempts:
+            self._store.mark_failed(delivery.delivery_id, attempts, result.error or "", now=self._clock())
+            log.error("送信をあきらめました delivery=%s event=%s attempts=%d error=%s",
+                      delivery.delivery_id, delivery.event, attempts, result.error)
+        else:
+            wait = self.backoff(attempts)
+            if result.retry_after is not None:
+                wait = max(wait, result.retry_after)
+            self._store.mark_retry(delivery.delivery_id, attempts, self._clock() + wait,
+                                   result.error or "", now=self._clock())
+            log.warning("再試行します delivery=%s attempts=%d wait=%.0fs error=%s",
+                        delivery.delivery_id, attempts, wait, result.error)
+        return delivery
+
+    def _maybe_prune(self) -> None:
+        now = self._clock()
+        if now - self._last_prune >= PRUNE_INTERVAL:
+            self._last_prune = now
+            removed = self._store.prune(self._retention, now=now)
+            if removed:
+                log.info("古い記録を %d 件削除しました", removed)
+
+    def _run(self) -> None:
+        log.info("ワーカーを開始しました")
+        while not self._stop.is_set():
+            try:
+                self._maybe_prune()
+                if self.process_once() is not None:
+                    continue
+                wait = self._store.seconds_until_next(self._clock())
+                wait = IDLE_WAIT if wait is None else min(wait, IDLE_WAIT)
+            except Exception:  # ワーカーが落ちないようにする
+                log.exception("ワーカーで想定外のエラーが起きました")
+                wait = 5.0
+            self._wake.wait(wait)
+            self._wake.clear()
+        log.info("ワーカーを停止しました")

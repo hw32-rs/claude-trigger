@@ -1,0 +1,26 @@
+[Unit]
+Description=GitHub webhook relay to Claude Code scheduled task
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=relay
+Group=relay
+WorkingDirectory=/opt/github-webhook-relay
+EnvironmentFile=/etc/github-webhook-relay.env
+Environment=DB_PATH=/var/lib/github-webhook-relay/relay.db
+ExecStart=/opt/github-webhook-relay/venv/bin/python -m github_webhook_relay
+Restart=always
+RestartSec=5
+StateDirectory=github-webhook-relay
+
+# 権限を絞る
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/github-webhook-relay
+
+[Install]
+WantedBy=multi-user.target
